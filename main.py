@@ -492,6 +492,10 @@ class TossTrackerApp:
         self.score_font = load_font("GillSans.ttf", 270)  # 180 * 1.5 = 270
         # Labels and donation values
         self.label_font = load_font("GillSans.ttf", 48)
+        # Donations label (25% larger = 48 * 1.25 = 60)
+        self.donation_label_font = load_font("GillSans.ttf", 60)
+        # Info text below donations
+        self.info_font = load_font("GillSans.ttf", 36)
         # Message (“NICE THROW!”)
         self.message_font = load_font("GillSans-Bold.ttf", 96)
         # Instruction text
@@ -563,7 +567,14 @@ class TossTrackerApp:
 
     @property
     def total_donation(self) -> int:
-        return int(self.state.get("total_donation", 0))
+        """Total donation amount, capped at $20,000."""
+        donation = int(self.state.get("total_donation", 0))
+        return min(donation, 20000)
+    
+    @property
+    def five_dollar_donations(self) -> int:
+        """Count of $5 donations (middle + bottom throws)."""
+        return self.middle_throws + self.bottom_throws
 
     @property
     def total_misses(self) -> int:
@@ -591,17 +602,12 @@ class TossTrackerApp:
         """
         # First, try to load MP4 video based on donation amount
         if VIDEO_SUPPORT and donation_amount is not None:
-            # Map donation amounts to video files
-            if donation_amount == 10:
-                video_names = ["10_Dollar_Donation", "NiceThrow_10", "NiceThrow10", "nice_throw_10", "10_dollar", "10_Dollar"]
-            elif donation_amount == 5:
-                video_names = ["5_Dollar_Donation", "NiceThrow_5", "NiceThrow5", "nice_throw_5", "5_dollar", "5_Dollar"]
-            else:
-                video_names = []
+            # All throws are now $5 donations
+            video_names = ["5_Dollar_Donation", "NiceThrow_5", "NiceThrow5", "nice_throw_5", "5_dollar", "5_Dollar", "NiceThrow", "nice_throw"]
         elif animation_name.lower() == "nicetry":
             video_names = ["NiceTry", "nice_try", "miss", "Nice_Try"]
         else:
-            video_names = ["NiceThrow", "nice_throw"]
+            video_names = ["5_Dollar_Donation", "NiceThrow_5", "NiceThrow", "nice_throw"]
         
         # Try to find and load MP4 video
         for video_name in video_names:
@@ -673,7 +679,10 @@ class TossTrackerApp:
             silent: If True, don't play video/animation (quiet add)
         """
         self.state["total_throws"] = self.total_throws + 1
-        self.state["total_donation"] = self.total_donation + int(amount)
+        # Cap donation at $20,000
+        current_donation = int(self.state.get("total_donation", 0))
+        new_donation = min(current_donation + int(amount), 20000)
+        self.state["total_donation"] = new_donation
         
         # Track individual target stats
         if target == "top":
@@ -727,7 +736,10 @@ class TossTrackerApp:
             else:
                 # Undo successful throw
                 self.state["total_throws"] = max(0, self.total_throws - 1)
-                self.state["total_donation"] = max(0, self.total_donation - last_amount)
+                # Cap donation at $20,000 when undoing
+                current_donation = int(self.state.get("total_donation", 0))
+                new_donation = max(0, current_donation - last_amount)
+                self.state["total_donation"] = min(new_donation, 20000)
                 
                 # Update individual target stats
                 if target == "top":
@@ -796,34 +808,16 @@ class TossTrackerApp:
                         continue
                     
                     # Normal key handling (only when reset confirmation is not showing)
-                    # Get modifier keys
-                    keys = pygame.key.get_pressed()
-                    shift_pressed = keys[pygame.K_LSHIFT] or keys[pygame.K_RSHIFT]
-                    
-                    if event.key == pygame.K_SPACE or event.key == pygame.K_t:
-                        # Top target (default $10) - with video
-                        self._increment_with_amount(int(self.config.get("donation_top", 10)), "top", silent=False)
-                    elif event.key == pygame.K_q:
-                        # Top target (quiet) - no video
-                        self._increment_with_amount(int(self.config.get("donation_top", 10)), "top", silent=True)
+                    # Simplified controls: 1 = $5 throw with animation, M = miss with animation, Q = quiet $5 donation
+                    if event.key == pygame.K_1 or event.key == pygame.K_SPACE:
+                        # $5 throw completed - with video/animation
+                        self._increment_with_amount(5, "bottom", silent=False)
                     elif event.key == pygame.K_m:
-                        # Miss
+                        # Miss - with video/animation
                         self.record_miss()
-                    elif event.key == pygame.K_b:
-                        # Bottom target ($5) - with video
-                        self._increment_with_amount(int(self.config.get("donation_bottom", 5)), "bottom", silent=False)
-                    elif event.key == pygame.K_v:
-                        # Bottom target (quiet) - no video
-                        self._increment_with_amount(int(self.config.get("donation_bottom", 5)), "bottom", silent=True)
-                    elif event.key == pygame.K_1:
-                        self._increment_with_amount(int(self.config.get("donation_top", 10)), "top", silent=False)
-                    elif event.key == pygame.K_2:
-                        self._increment_with_amount(int(self.config.get("donation_middle", 5)), "middle", silent=False)
-                    elif event.key == pygame.K_3:
-                        self._increment_with_amount(int(self.config.get("donation_bottom", 5)), "bottom", silent=False)
-                    elif event.key == pygame.K_4:
-                        # Middle target (quiet) - no video
-                        self._increment_with_amount(int(self.config.get("donation_middle", 5)), "middle", silent=True)
+                    elif event.key == pygame.K_q:
+                        # Quiet $5 donation - no video/animation
+                        self._increment_with_amount(5, "bottom", silent=True)
                     elif event.key == pygame.K_s:
                         self.show_stats = not self.show_stats
                     elif event.key == pygame.K_u:
@@ -856,45 +850,53 @@ class TossTrackerApp:
         # Fill background with a light grey for subtle contrast
         self.screen.fill(self.COLOR_LIGHT_GREY)
 
-        # Draw event title at the top
+        # Draw event title at the top (moved down 30px)
         title_surface = self.title_font.render(
             self.config.get("event_title", "Event Title"), True, self.COLOR_DARK_BLUE
         )
         title_rect = title_surface.get_rect()
-        title_rect.midtop = (screen_width // 2, 20)
+        title_rect.midtop = (screen_width // 2, 50)  # Moved down from 20 to 50
         self.screen.blit(title_surface, title_rect)
 
-        # Two-column layout like the reference: left = Total Donation, right = Completed Throws
-        column_top = title_rect.bottom + 60
-        column_gap = max(60, screen_width // 12)
-        column_width = (screen_width - column_gap) // 2
-        left_center_x = (column_width // 2)
-        right_center_x = column_width + column_gap + (column_width // 2)
-        # Offset both to be centered on the screen
-        left_center_x += (screen_width - (column_width * 2 + column_gap)) // 2
-        right_center_x += (screen_width - (column_width * 2 + column_gap)) // 2
+        # Single centered column: Total Donation (moved down 30px)
+        column_top = title_rect.bottom + 90  # Moved down from 60 to 90
+        center_x = screen_width // 2
 
-        # Left column: Total Donation
+        # Total Donation (centered, larger label)
         donation_amount = self.total_donation
         donation_str = f"${donation_amount:,}"
         donation_text = self.score_font.render(donation_str, True, self.COLOR_ORANGE)
-        donation_label = self.label_font.render("Total Donations", True, self.COLOR_DARK_BLUE)
+        donation_label = self.donation_label_font.render("Donations", True, self.COLOR_DARK_BLUE)
         donation_text_rect = donation_text.get_rect()
-        donation_text_rect.midtop = (left_center_x, column_top)
+        donation_text_rect.midtop = (center_x, column_top)
         self.screen.blit(donation_text, donation_text_rect)
         donation_label_rect = donation_label.get_rect()
-        donation_label_rect.midtop = (left_center_x, donation_text_rect.bottom + 14)
+        donation_label_rect.midtop = (center_x, donation_text_rect.bottom + 14)
         self.screen.blit(donation_label, donation_label_rect)
 
-        # Right column: Completed Throws
-        throws_text = self.score_font.render(str(self.total_throws), True, self.COLOR_ORANGE)
-        throws_label = self.label_font.render("Completed Throws", True, self.COLOR_DARK_BLUE)
-        throws_text_rect = throws_text.get_rect()
-        throws_text_rect.midtop = (right_center_x, column_top)
-        self.screen.blit(throws_text, throws_text_rect)
-        throws_label_rect = throws_label.get_rect()
-        throws_label_rect.midtop = (right_center_x, throws_text_rect.bottom + 14)
-        self.screen.blit(throws_label, throws_label_rect)
+        # Info text below donations
+        info_text = "Grey Cup Festival will donate up to a maximum of $20,000."
+        # Split into multiple lines if needed (wrap at ~80 chars)
+        words = info_text.split()
+        lines = []
+        current_line = []
+        for word in words:
+            test_line = " ".join(current_line + [word])
+            if len(test_line) > 80 and current_line:
+                lines.append(" ".join(current_line))
+                current_line = [word]
+            else:
+                current_line.append(word)
+        if current_line:
+            lines.append(" ".join(current_line))
+        
+        info_y = donation_label_rect.bottom + 70  # Moved down from 40 to 70 (30px more)
+        for line in lines:
+            info_surface = self.info_font.render(line, True, self.COLOR_DARK_BLUE)
+            info_rect = info_surface.get_rect()
+            info_rect.midtop = (center_x, info_y)
+            self.screen.blit(info_surface, info_rect)
+            info_y += self.info_font.get_height() + 8
 
         # Help/Instructions (hidden by default, toggle with H). Render as modal overlay
         # Only dim if not showing reset confirmation (which has its own dim)
@@ -904,13 +906,10 @@ class TossTrackerApp:
         if self.show_help:
             lines = [
                 "Controls",
-                f"Top (T or 1): +${int(self.config.get('donation_top', 10))}",
-                f"Top Quiet (Q): +${int(self.config.get('donation_top', 10))} (no video)",
-                f"Middle (2): +${int(self.config.get('donation_middle', 5))}",
-                f"Middle Quiet (4): +${int(self.config.get('donation_middle', 5))} (no video)",
-                f"Bottom (B or 3): +${int(self.config.get('donation_bottom', 5))}",
-                f"Bottom Quiet (V): +${int(self.config.get('donation_bottom', 5))} (no video)",
-                "M: Miss (NICE TRY!)",
+                "1 or SPACE: Throw Completed (+$5 with animation)",
+                "M: Miss (NICE TRY! with animation)",
+                "Q: Quiet $5 Donation (no animation)",
+                "",
                 "S: Toggle Stats • U: Undo",
                 "F11: Fullscreen • Shift+R: Reset All",
                 "H: Hide Help • ESC: Quit",
@@ -982,14 +981,12 @@ class TossTrackerApp:
         if getattr(self, 'show_stats', False):
             stats_lines = [
                 "Stats",
-                f"Top: {self.top_throws}",
-                f"Middle: {self.middle_throws}",
-                f"Bottom: {self.bottom_throws}",
+                f"Completed Throws: {self.total_throws}",
                 f"Misses: {self.total_misses}",
-                "",
-                f"Total Hits: {self.total_throws}",
                 f"Total Attempts: {self.total_throws + self.total_misses}",
+                "",
                 f"Total Donation: ${self.total_donation:,}",
+                f"$5 Donations: {self.five_dollar_donations}",
             ]
             panel_w = int(screen_width * 0.6)
             panel_h = int(self.instruction_font.get_height() * (len(stats_lines) + 4) + 40)
@@ -1014,14 +1011,14 @@ class TossTrackerApp:
                 self.screen.blit(txt, rect)
                 y += self.instruction_font.get_height() + 8
 
-        # Draw logo at the bottom center
+        # Draw logo at the bottom center (moved up slightly)
         logo_rect = self.logo.get_rect()
         logo_scale = min(1.0, (screen_width * 0.5) / max(1, logo_rect.width))
         new_w = int(logo_rect.width * logo_scale)
         new_h = int(logo_rect.height * logo_scale)
         scaled_logo = pygame.transform.smoothscale(self.logo, (new_w, new_h))
         scaled_logo_rect = scaled_logo.get_rect()
-        scaled_logo_rect.midbottom = (screen_width // 2, screen_height - 20)
+        scaled_logo_rect.midbottom = (screen_width // 2, screen_height - 50)  # Moved up from 20 to 50
         self.screen.blit(scaled_logo, scaled_logo_rect)
 
         # Draw the celebratory message/animation if active (PNG/text - NOT video)
